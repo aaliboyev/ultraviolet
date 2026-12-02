@@ -26,6 +26,11 @@ var ErrReaderNotStarted = fmt.Errorf("reader not started")
 // process ESC sequences. It is set to 50 milliseconds.
 const DefaultEscTimeout = 50 * time.Millisecond
 
+// mouseReportTimeout is how long the reader keeps an SGR mouse report that has
+// begun but not ended. No key starts with ESC [ <, so waiting cannot delay a
+// key; a terminal whose input queue was full writes the rest late.
+const mouseReportTimeout = time.Second
+
 // TerminalReader represents an input event loop that reads input events from
 // a reader and parses them into human-readable events. It supports
 // reading escape sequences, mouse events, and bracketed paste mode.
@@ -142,6 +147,7 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 	readc := make(chan []byte)
 	timeout := time.NewTimer(d.EscTimeout)
 	ttimeout := time.Now().Add(d.EscTimeout)
+	var heldSince time.Time // when an unfinished mouse report outlived the escape timeout
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -174,6 +180,12 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 			// Timeout reached process the buffer including any incomplete sequences.
 			var n int // n is the number of bytes processed
 			timedout := time.Now().After(ttimeout)
+			if timedout && partialSgrMouse(buf.Bytes()) {
+				if heldSince.IsZero() {
+					heldSince = time.Now()
+				}
+				timedout = time.Since(heldSince) >= mouseReportTimeout
+			}
 			if buf.Len() > 0 && timedout {
 				d.logf("timeout expired, processing buffer")
 				n = d.sendEvents(eventc, buf.Bytes(), true)
@@ -198,6 +210,7 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 
 		case read := <-readc:
 			d.logf("input: %q", read)
+			heldSince = time.Time{}
 			buf.Write(read)
 			ttimeout = time.Now().Add(d.EscTimeout)
 			n := d.sendEvents(eventc, buf.Bytes(), false)
@@ -220,6 +233,20 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 			}
 		}
 	}
+}
+
+// partialSgrMouse reports whether b is the start of an SGR mouse report,
+// ESC [ < and its parameters, without the final M or m.
+func partialSgrMouse(b []byte) bool {
+	if len(b) < 3 || b[0] != ansi.ESC || b[1] != '[' || b[2] != '<' {
+		return false
+	}
+	for _, c := range b[3:] {
+		if (c < '0' || c > '9') && c != ';' {
+			return false
+		}
+	}
+	return true
 }
 
 // SetLogger sets the logger to use for debugging. If nil, no logging will be
