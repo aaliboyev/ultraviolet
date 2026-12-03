@@ -108,3 +108,23 @@ func TestEscapeAmongMouseReportsIsEscape(t *testing.T) {
 		t.Fatalf("got %#v, want escape", got[1])
 	}
 }
+
+// The rest of a report whose ESC already went out alone as the escape key, as
+// a multiplexer forwards a report it gave up on, is still a mouse event.
+func TestMouseReportAfterLoneEscapeIsMouse(t *testing.T) {
+	got := readSplit(t, "\x1b", "[<0;13;64m", 120*time.Millisecond, 200*time.Millisecond)
+	if len(got) != 2 {
+		t.Fatalf("got %s, want escape then release", typesOf(got))
+	}
+	if _, ok := got[1].(MouseReleaseEvent); !ok {
+		t.Fatalf("got %#v, want a release", got[1])
+	}
+}
+
+// Brackets typed after the escape key stay text.
+func TestBracketsAfterEscapeAreText(t *testing.T) {
+	got := readSplit(t, "\x1b", "[a", 120*time.Millisecond, 200*time.Millisecond)
+	if len(got) != 3 {
+		t.Fatalf("got %s, want escape, [, a", typesOf(got))
+	}
+}

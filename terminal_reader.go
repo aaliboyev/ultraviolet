@@ -149,6 +149,7 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 	ttimeout := time.Now().Add(d.EscTimeout)
 	var heldSince time.Time // when an unfinished mouse report outlived the escape timeout
 	var cutAfterInput bool  // the unparsed tail followed parsed input in the same read
+	var loneEscAt time.Time // when a lone ESC went out as the escape key
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -188,6 +189,9 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 				timedout = time.Since(heldSince) >= mouseReportTimeout
 			}
 			if buf.Len() > 0 && timedout {
+				if buf.Len() == 1 && buf.Bytes()[0] == ansi.ESC {
+					loneEscAt = time.Now()
+				}
 				d.logf("timeout expired, processing buffer")
 				n = d.sendEvents(eventc, buf.Bytes(), true)
 			}
@@ -212,6 +216,10 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 		case read := <-readc:
 			d.logf("input: %q", read)
 			heldSince = time.Time{}
+			if buf.Len() == 0 && orphanedMouseReport(read, loneEscAt) {
+				buf.WriteByte(ansi.ESC)
+			}
+			loneEscAt = time.Time{}
 			buf.Write(read)
 			ttimeout = time.Now().Add(d.EscTimeout)
 			n := d.sendEvents(eventc, buf.Bytes(), false)
@@ -245,6 +253,26 @@ func unfinishedMouseReport(b []byte, cutAfterInput bool) bool {
 		return true
 	}
 	return partialSgrMouse(b)
+}
+
+// orphanedMouseReport reports whether read is the rest of an SGR mouse report
+// whose ESC already went out alone as the escape key, as a multiplexer that
+// gives up on a cut report early forwards it.
+func orphanedMouseReport(read []byte, loneEscAt time.Time) bool {
+	if loneEscAt.IsZero() || time.Since(loneEscAt) >= mouseReportTimeout || len(read) < 2 {
+		return false
+	}
+	return read[0] == '[' && read[1] == '<' && partialSgrMouse(append([]byte{ansi.ESC}, sgrParams(read)...))
+}
+
+// sgrParams returns read up to the end of its first SGR mouse report.
+func sgrParams(read []byte) []byte {
+	for i, c := range read {
+		if c == 'M' || c == 'm' {
+			return read[:i]
+		}
+	}
+	return read
 }
 
 // partialSgrMouse reports whether b is the start of an SGR mouse report,
