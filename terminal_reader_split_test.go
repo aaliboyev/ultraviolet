@@ -82,3 +82,29 @@ func TestLoneEscapeIsStillEscape(t *testing.T) {
 		t.Fatalf("got %#v, want escape", got[0])
 	}
 }
+
+// A report cut right after its ESC or ESC [ that followed other reports in the
+// same read is still one mouse event.
+func TestMouseReportCutAfterEscapeIsOneEvent(t *testing.T) {
+	for _, cut := range []int{1, 2} {
+		report := "\x1b[<35;14;62M"
+		got := readSplit(t, "\x1b[<35;13;64M"+report[:cut], report[cut:], 200*time.Millisecond, 200*time.Millisecond)
+		if len(got) != 2 {
+			t.Fatalf("cut after %d bytes: %s, want two motions", cut, typesOf(got))
+		}
+		if m, ok := got[1].(MouseMotionEvent); !ok || m.X != 13 || m.Y != 61 {
+			t.Fatalf("cut after %d bytes: got %#v, want motion at 13,61", cut, got[1])
+		}
+	}
+}
+
+// An escape typed during mouse motion is still the escape key.
+func TestEscapeAmongMouseReportsIsEscape(t *testing.T) {
+	got := readSplit(t, "\x1b[<35;13;64M\x1b", "\x1b[<35;14;62M", 200*time.Millisecond, 200*time.Millisecond)
+	if len(got) != 3 {
+		t.Fatalf("got %s, want motion, escape, motion", typesOf(got))
+	}
+	if k, ok := got[1].(KeyPressEvent); !ok || k.Code != KeyEscape {
+		t.Fatalf("got %#v, want escape", got[1])
+	}
+}

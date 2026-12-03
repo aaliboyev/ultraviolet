@@ -148,6 +148,7 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 	timeout := time.NewTimer(d.EscTimeout)
 	ttimeout := time.Now().Add(d.EscTimeout)
 	var heldSince time.Time // when an unfinished mouse report outlived the escape timeout
+	var cutAfterInput bool  // the unparsed tail followed parsed input in the same read
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -180,7 +181,7 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 			// Timeout reached process the buffer including any incomplete sequences.
 			var n int // n is the number of bytes processed
 			timedout := time.Now().After(ttimeout)
-			if timedout && partialSgrMouse(buf.Bytes()) {
+			if timedout && unfinishedMouseReport(buf.Bytes(), cutAfterInput) {
 				if heldSince.IsZero() {
 					heldSince = time.Now()
 				}
@@ -214,6 +215,7 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 			buf.Write(read)
 			ttimeout = time.Now().Add(d.EscTimeout)
 			n := d.sendEvents(eventc, buf.Bytes(), false)
+			cutAfterInput = n > 0 && buf.Len() > n
 			if !timeout.Stop() {
 				// drain the channel if it was already running
 				select {
@@ -233,6 +235,16 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 			}
 		}
 	}
+}
+
+// unfinishedMouseReport reports whether b looks like a report cut by a full
+// input queue. A lone ESC or ESC [ counts only when it followed other input in
+// the same read, so the escape key typed on its own is not delayed.
+func unfinishedMouseReport(b []byte, cutAfterInput bool) bool {
+	if cutAfterInput && (string(b) == "\x1b" || string(b) == "\x1b[") {
+		return true
+	}
+	return partialSgrMouse(b)
 }
 
 // partialSgrMouse reports whether b is the start of an SGR mouse report,
