@@ -128,3 +128,18 @@ func TestBracketsAfterEscapeAreText(t *testing.T) {
 		t.Fatalf("got %s, want escape, [, a", typesOf(got))
 	}
 }
+
+// The escape key followed by a report that is cut anywhere is the escape key
+// and one mouse event.
+func TestEscapeThenCutReportIsEscapeAndMouse(t *testing.T) {
+	report := "\x1b[<35;14;62M"
+	for _, cut := range []int{2, 3, 7} {
+		got := readSplit(t, "\x1b"+report[:cut], report[cut:], 120*time.Millisecond, 200*time.Millisecond)
+		if len(got) != 2 {
+			t.Fatalf("cut after %d bytes: %s, want escape and motion", cut, typesOf(got))
+		}
+		if _, ok := got[1].(MouseMotionEvent); !ok {
+			t.Fatalf("cut after %d bytes: got %#v, want motion", cut, got[1])
+		}
+	}
+}

@@ -189,7 +189,7 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 				timedout = time.Since(heldSince) >= mouseReportTimeout
 			}
 			if buf.Len() > 0 && timedout {
-				if buf.Len() == 1 && buf.Bytes()[0] == ansi.ESC {
+				if b := buf.Bytes(); string(b) == "\x1b" || string(b) == "\x1b\x1b" {
 					loneEscAt = time.Now()
 				}
 				d.logf("timeout expired, processing buffer")
@@ -222,7 +222,7 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 			loneEscAt = time.Time{}
 			buf.Write(read)
 			ttimeout = time.Now().Add(d.EscTimeout)
-			n := d.sendEvents(eventc, buf.Bytes(), false)
+			n := d.sendEvents(eventc, withoutEscapedCSIStart(buf.Bytes()), false)
 			cutAfterInput = n > 0 && buf.Len() > n
 			if !timeout.Stop() {
 				// drain the channel if it was already running
@@ -247,12 +247,26 @@ func (d *TerminalReader) StreamEvents(ctx context.Context, eventc chan<- Event) 
 
 // unfinishedMouseReport reports whether b looks like a report cut by a full
 // input queue. A lone ESC or ESC [ counts only when it followed other input in
-// the same read, so the escape key typed on its own is not delayed.
+// the same read, so the escape key typed on its own is not delayed. An escape
+// key just before the report is skipped over.
 func unfinishedMouseReport(b []byte, cutAfterInput bool) bool {
-	if cutAfterInput && (string(b) == "\x1b" || string(b) == "\x1b[") {
-		return true
+	afterEscape := len(b) > 1 && b[0] == ansi.ESC && b[1] == ansi.ESC
+	if afterEscape {
+		b = b[1:]
+	}
+	switch string(b) {
+	case "\x1b":
+		return cutAfterInput
+	case "\x1b[":
+		return cutAfterInput || afterEscape
 	}
 	return partialSgrMouse(b)
+}
+
+// withoutEscapedCSIStart drops a trailing ESC ESC [, which the decoder reads
+// at once as alt+[ though it may be the escape key and the start of a report.
+func withoutEscapedCSIStart(b []byte) []byte {
+	return bytes.TrimSuffix(b, []byte("\x1b\x1b["))
 }
 
 // orphanedMouseReport reports whether read is the rest of an SGR mouse report
